@@ -134,7 +134,7 @@ def _execute_job(claim: dict) -> dict:
             metrics["beats_seasonal_naive_on_validation_mae"] = metrics["validation"]["mae"] <= baseline_mae
             version = ModelVersion(
                 dataset_id=dataset.id, import_id=record.id, version=next_version,
-                algorithm="hist_gradient_boosting", artifact_path=artifact_ref,
+                algorithm=feature_spec["algorithm"], artifact_path=artifact_ref,
                 feature_spec=feature_spec, metrics=metrics, status="candidate",
             )
             db.add(version)

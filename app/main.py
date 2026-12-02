@@ -853,7 +853,7 @@ def train_dataset_model(
         dataset_id=dataset.id,
         import_id=record.id,
         version=next_version,
-        algorithm="hist_gradient_boosting",
+        algorithm=feature_spec["algorithm"],
         artifact_path=artifact_reference,
         feature_spec=feature_spec,
         metrics=metrics,
