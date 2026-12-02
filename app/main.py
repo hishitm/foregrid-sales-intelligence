@@ -204,7 +204,7 @@ def create_organization(
     )
     if db.get_bind().dialect.name == "postgresql":
         # Creation is allowed by the dedicated signup INSERT policy; establish
-        # scope now so the post-commit refresh is still visible under RLS.
+        # scope for any follow-up reads in this transaction under RLS.
         db.execute(
             text("SELECT set_config('app.current_organization_id', :organization_id, false)"),
             {"organization_id": organization.id},
