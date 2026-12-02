@@ -211,13 +211,23 @@ def create_organization(
         )
     db.add(organization)
     try:
+        # Materialize Python-side defaults before building the response. A
+        # refresh after commit can run on a different transaction-pooler
+        # connection, where the organization scope is no longer available.
+        db.flush()
+        created = {
+            "id": organization.id,
+            "name": organization.name,
+            "slug": organization.slug,
+            "plan": organization.plan,
+            "created_at": organization.created_at,
+            "api_key": raw_key,
+        }
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="Organization slug is already in use") from exc
-    db.refresh(organization)
-    return {"id": organization.id, "name": organization.name, "slug": organization.slug,
-            "plan": organization.plan, "created_at": organization.created_at, "api_key": raw_key}
+    return created
 
 
 @app.get("/api/v1/organizations/me", response_model=OrganizationRead, tags=["organizations"])
