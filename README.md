@@ -1,55 +1,104 @@
-# Foregrid — Business Intelligence & Sales Forecasting
+# Foregrid
 
-Customer-facing sales intelligence site and multi-company service for inspecting each business's sales data, configuring its grain, and building auditable forecasts. Each company has its own API key; dataset operations are scoped to that company. This workspace did not contain customer business data, so the site profiles each company's upload before any model is trained.
+**A multi-company business intelligence and sales forecasting project.** Foregrid turns sales exports into profiled, normalized time series that teams can inspect, model, and forecast.
 
-The database is shared across organizations. Tenant ownership is checked by the API and enforced again by PostgreSQL row-level security under a restricted `foregrid_app` role. Each uploaded dataset, normalized fact, model version and forecast run stays associated with its owning organization.
+[Live app](https://foregrid-sales-intelligence.onrender.com/) · [Source code](https://github.com/hishitm/foregrid-sales-intelligence) · [Interactive API docs](https://foregrid-sales-intelligence.onrender.com/docs)
 
-## Discovery
+## Project overview
 
-See [work/RESEARCH.md](work/RESEARCH.md) for online source review, observed data schemas, limitations, and the resulting design decisions.
+Foregrid demonstrates an end-to-end forecasting workflow for businesses that sell through products, locations, or other distinct series:
 
-## Local start
+1. Create a company workspace and upload CSV or Parquet sales history.
+2. Profile the data before modeling: fields, missingness, duplicates, date coverage, and value ranges.
+3. Map the date, sales measure, series identifiers, timezone, and missing-period policy.
+4. Normalize the source into time-series observations while retaining import lineage.
+5. Compare candidate forecasting algorithms with chronological validation and a seasonal-naive baseline.
+6. Review and promote a model explicitly, then generate and export a forecast.
 
-1. Create a virtual environment and install `requirements.txt`.
-2. Copy `.env.example` to `.env` if you need to change defaults.
-3. Start PostgreSQL with `docker compose up -d db`.
-4. Apply the initial schema with `alembic upgrade head`.
-5. Run `uvicorn app.main:app --reload` from the repository root.
-6. Open `http://localhost:8000` for the customer site or `/docs` for the API schema.
+The public site includes an **About Foregrid** section with the project scope and technology overview. The live application has a public landing page; visitors create their own workspace to use the private forecasting workspace. The API schema is available at `/docs`.
 
-## Backend regression checks
+## Forecasting approach
 
-Run `python -m unittest discover -s tests -v` to exercise the organization, upload, profiling, mapping, ingestion, forecast, backtest, model promotion, tenant isolation, and deletion flows against an isolated SQLite database. This checks application behavior without requiring a local PostgreSQL server; run a separate PostgreSQL integration pass before production deployment.
+The trainer compares HistGradientBoosting, Random Forest, and Ridge regression using lag, seasonal, rolling-window, and calendar features. It selects the candidate with the best pooled WAPE across expanding walk-forward validation windows when enough history is available; shorter histories fall back to a chronological holdout. The seasonal-naive model provides a transparent reference. A candidate must be reviewed and promoted before it becomes the default model.
 
-Organization creation now has a database-backed fixed-window limit (5 attempts per client IP per hour by default), shared across app workers. Production startup requires PostgreSQL, a 32-character `RATE_LIMIT_SECRET`, and explicit HTTPS `CORS_ORIGINS`. When running behind a reverse proxy, configure Uvicorn to trust forwarded client IP headers only from that proxy; signup limits use the ASGI client address.
+Validation evidence and reproduction notes for a public retail benchmark are documented in [the UCI Online Retail evaluation](work/model_accuracy_uci_online_retail.md). In a separate live acceptance run on synthetic data, Foregrid profiled and normalized 240 rows across two series, rejected zero rows, trained a candidate with validation MAE 3.12 versus 5.55 for the baseline, and generated 60 predictions for a 30-day horizon. Those figures describe that synthetic run only; they are not a general accuracy guarantee.
 
-The hosted Supabase project `foregrid-production` (`zsifejspdqcgqqqouits`, `ap-south-1`) has the application schema, tenant RLS, durable job table, worker role, and private `foregrid-private` storage bucket applied. Production uses the database URL from the Supabase project's Connect panel in server-side `DATABASE_URL`. It also needs `SUPABASE_URL` and the server-only `SUPABASE_SERVICE_ROLE_KEY` in the hosting provider's secret store. Never send these values to the browser. The API switches PostgreSQL sessions to restricted roles and scopes customer requests to their organization.
+## Architecture
 
-In local development, uploaded files and model artifacts use `work/uploads/` and `work/artifacts/`. In production, files and model artifacts use the private Supabase bucket. Profiling, ingestion and model training use a durable Postgres queue with leases, retries, and a worker thread started by the API service; a process restart leaves queued or expired work recoverable.
-
-## Initial API workflow
-
-1. A customer calls `POST /api/v1/organizations` with a company name and unique slug. The response includes an API key exactly once.
-2. Send that key as `X-API-Key` on subsequent requests. `GET /api/v1/organizations/me` returns the active company.
-3. `POST /api/v1/datasets` to create a dataset for that company.
-4. `POST /api/v1/datasets/{id}/uploads` with CSV or Parquet.
-5. `POST /api/v1/datasets/{id}/imports/{import_id}/profile` to inspect row count, duplicate rows, missingness, types, samples, date coverage and numeric ranges.
-6. Review the profile, then `PATCH /api/v1/datasets/{id}/mapping` with date, target, series dimensions, frequency, the source timezone, and a missing-period policy. The default rejects gaps; select `zero` only if an absent row really means no sales.
-7. `POST /api/v1/datasets/{id}/imports/{import_id}/ingest` to normalize mapped records into PostgreSQL facts and preserve import lineage.
-8. `POST /api/v1/datasets/{id}/models/train` to fit a global gradient-boosted model and compare it with seasonal-naive on a time-ordered validation split.
-9. Promote a reviewed candidate with `POST /api/v1/datasets/{id}/models/{model_version_id}/promote`, then call `POST /api/v1/datasets/{id}/forecast`. Without a promoted model the service returns the seasonal-naive baseline. `POST /api/v1/datasets/{id}/backtest` reports baseline rolling-origin metrics.
-
-The site presents this flow through an organization onboarding screen, overview dashboard, dataset/import profiler and mapper, model registry, forecast builder, backtest metrics, CSV export, and company settings. It is served by FastAPI from `frontend/` at the same origin as the API, so no separate frontend build or API proxy is required.
-
-Example onboarding request:
-
-```http
-POST /api/v1/organizations
-Content-Type: application/json
-
-{"name": "Northstar Retail", "slug": "northstar-retail"}
+```mermaid
+flowchart LR
+  B[Browser workspace] --> A[FastAPI application]
+  A --> P[(PostgreSQL)]
+  A --> Q[Durable job queue]
+  Q --> W[Background worker]
+  W --> S[Profile and normalize]
+  W --> M[Train and validate models]
+  A --> F[Forecast and backtest API]
+  S --> P
+  M --> P
+  F --> P
+  W --> O[(Private object storage)]
 ```
 
-The response includes `api_key` once. Keep it in the customer's secret store. Rotate it with `POST /api/v1/organizations/me/api-key/rotate` if it is lost or exposed.
+The frontend is served by FastAPI from `frontend/`; no separate frontend build is required. PostgreSQL stores tenant-scoped datasets, imports, observations, model versions, forecast runs, and durable jobs. Production raw uploads and model artifacts use private object storage. Tenant checks in the API are backed by PostgreSQL row-level security.
 
-The service currently authenticates companies with one-time-shown organization API keys; user accounts, team member roles, key expiry/revocation history, and an invitation flow are not implemented. Signup is IP rate limited, but a production launch also needs abuse monitoring and an operational recovery path. Candidate model metrics and the seasonal-naive comparison are saved for review; promotion remains an explicit customer action. API and frontend deployment still require a GitHub repository and server-side secrets in the selected hosting environment.
+### Main technologies
+
+- **Backend:** Python, FastAPI, SQLAlchemy, Alembic
+- **Data and modeling:** PostgreSQL, pandas, scikit-learn, joblib
+- **Frontend:** semantic HTML, responsive CSS, and vanilla JavaScript
+- **Hosting:** Render web service and Supabase PostgreSQL/private storage
+
+## Run locally
+
+Requirements: Python 3.11 or newer and Docker Compose.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+docker compose up -d db
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+Open [http://localhost:8000](http://localhost:8000) for the site, [http://localhost:8000/docs](http://localhost:8000/docs) for the API schema, and [http://localhost:8000/health/ready](http://localhost:8000/health/ready) for the readiness check.
+
+For macOS or Linux, activate the environment with `source .venv/bin/activate` instead of the PowerShell command. Local uploads and artifacts are stored under `work/` and are ignored by Git.
+
+## Run the backend checks
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+The tests cover organization setup, uploads, profiling, mapping, ingestion, forecasting, backtests, model promotion, tenant isolation, and deletion using an isolated SQLite database. A PostgreSQL integration check is still required when changing migrations or production database behavior.
+
+## Security and data handling
+
+- Organization API keys are shown once, stored as hashes, and sent to the API in the `X-API-Key` header.
+- Dataset operations are scoped to the authenticated organization; PostgreSQL row-level security provides a second tenant boundary.
+- Production configuration uses server-side environment variables. Never commit `.env`, database credentials, API keys, service-role keys, uploads, or trained artifacts.
+- The app currently uses organization API keys rather than named user accounts, member invitations, or role-based access control.
+
+See [`.env.example`](.env.example) for configuration names and placeholder values. Do not put production secrets in this file.
+
+## Repository map
+
+```text
+app/                 API, database models, ingestion, forecasting, storage, workers
+frontend/            Public landing page and authenticated workspace UI
+migrations/          Alembic schema history
+supabase/migrations/ PostgreSQL roles, row-level security, storage, and job policies
+tests/               Backend workflow and security checks
+work/                Research and model evaluation notes
+```
+
+## Current scope and limitations
+
+Foregrid is a portfolio and product prototype. Forecast quality depends on the history, selected grain, and validation window. The included retail evaluation covers one public retailer and does not prove performance for other businesses. The hosted demo runs on Render's free plan and may take a short time to wake after inactivity. Named users, organization roles, invitations, and a full production support process are not implemented.
+
+## License
+
+No license has been added. Contact the repository owner before reusing or redistributing this source.
